@@ -16,7 +16,8 @@
 - `tools/build-release.ps1` — приложение Windows одним exe (SFX-лаунчер) + копия APK в `release/`
 - `tools/build-android.ps1` — сборка APK
 - `tools/sfxstub/` — лаунчер net472 (один exe: распаковывает приложение в `%LOCALAPPDATA%\TimeTool\App` один раз на версию)
-- `release/` — готовые сборки
+- `integrations/Rainmeter/` — скины Rainmeter (v2: часы `TimeTool` и таймер/события `TimeTool-Events`, встроенный Lua, без сторонних плагинов)
+- `release/` — готовые сборки (Windows exe, APK, архив скинов Rainmeter)
 
 ## Сборка
 

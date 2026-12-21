@@ -38,6 +38,8 @@ public static class TrayService
     private const int GWL_WNDPROC = -4;
     private const int SW_HIDE = 0;
     private const int SW_SHOW = 5;
+    private const int SW_RESTORE = 9;
+    private const uint WM_NULL = 0x0000;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -53,6 +55,7 @@ public static class TrayService
     private static bool _hintShown;
     private static IntPtr _hIcon;
     private static IntPtr _hModule;
+    private static uint _taskbarCreatedMsg;
     private static Microsoft.Maui.Controls.Window? _window;
 
     public static void Attach(Microsoft.Maui.Controls.Window window)
@@ -141,6 +144,7 @@ public static class TrayService
             if (errName != 0)
                 LogTray($"CreateWindowExW: hwnd={_trayHwnd}, сработал fallback (errs name={errName} atom={errAtom} static={errStatic})");
             SetWindowLongPtr(_trayHwnd, GWL_WNDPROC, Marshal.GetFunctionPointerForDelegate(_trayProc));
+            _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
             _trayReady.Set();
 
             while (GetMessageW(out var msg, IntPtr.Zero, 0, 0))
@@ -224,14 +228,23 @@ public static class TrayService
 
     private static IntPtr TrayWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
+        // Explorer перезапустился — возвращаем значок в трей
+        if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg)
+        {
+            _iconAdded = false;
+            EnsureTrayIcon();
+            return IntPtr.Zero;
+        }
+
         if (msg == WM_TRAYCALLBACK)
         {
-            // ВАЖНО: младшее слово lParam — это сообщение мыши (в старшем бите бывает мусор,
-            // поэтому маскировать ОБЯЗАТЕЛЬНО — иначе клики не распознаются, см. filechat).
-            var mouse = (uint)lParam.ToInt64() & 0xffff;
-            if (mouse == WM_LBUTTONDBLCLK)
+            // NOTIFYICON_VERSION_4: младшее слово lParam — событие (NIN_SELECT, NIN_KEYSELECT,
+            // WM_CONTEXTMENU…), а не WM_LBUTTON*. Поэтому левый клик приходит как NIN_SELECT.
+            // Маскируем младшее слово: в старшем лежит код мыши/мусор.
+            var ev = (uint)lParam.ToInt64() & 0xffff;
+            if (ev == NIN_SELECT || ev == NIN_KEYSELECT || ev == WM_LBUTTONDBLCLK)
                 RestoreWindow();
-            else if (mouse == WM_RBUTTONUP || mouse == WM_CONTEXTMENU)
+            else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU)
                 ShowTrayMenu();
         }
         else if (msg == WM_COMMAND)
@@ -253,6 +266,8 @@ public static class TrayService
         GetCursorPos(out var pt);
         SetForegroundWindow(_trayHwnd);
         TrackPopupMenu(menu, 0, pt.X, pt.Y, 0, _trayHwnd, IntPtr.Zero);
+        // без WM_NULL меню иногда «залипает» после закрытия (документация TrackPopupMenu)
+        PostMessageW(_trayHwnd, WM_NULL, IntPtr.Zero, IntPtr.Zero);
         DestroyMenu(menu);
     }
 
@@ -268,7 +283,7 @@ public static class TrayService
             {
                 try
                 {
-                    ShowWindow(_mainHwnd, SW_SHOW);
+                    ShowWindow(_mainHwnd, SW_RESTORE);
                     SetForegroundWindow(_mainHwnd);
                 }
                 catch { }
@@ -276,7 +291,7 @@ public static class TrayService
         }
         else
         {
-            ShowWindow(_mainHwnd, SW_SHOW);
+            ShowWindow(_mainHwnd, SW_RESTORE);
             SetForegroundWindow(_mainHwnd);
         }
     }
@@ -372,6 +387,9 @@ public static class TrayService
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetModuleHandleW(IntPtr lpModuleName);
+
+    [DllImport("user32.dll", EntryPoint = "RegisterWindowMessageW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern uint RegisterWindowMessageW(string lpString);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WNDCLASSW

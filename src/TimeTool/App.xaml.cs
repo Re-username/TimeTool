@@ -16,6 +16,8 @@ public partial class App : Application
         {
             Platforms.Windows.TrayService.Attach(window);
             Platforms.Windows.ToastNotifier.Init();
+            // повторный запуск TimeTool шлёт сигнал — показываем окно из трея
+            Services.SingleInstance.StartListener(() => Platforms.Windows.TrayService.RestoreWindow());
         };
 #endif
         return window;

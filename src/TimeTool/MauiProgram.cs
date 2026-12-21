@@ -6,6 +6,14 @@ public static class MauiProgram
 {
     public static MauiApp CreateMauiApp()
     {
+#if WINDOWS
+        // Один экземпляр: повторный запуск только поднимает окно уже работающего TimeTool.
+        // Проверка стоит до создания MAUI/WebView2/локального сервера, чтобы второй процесс
+        // не открывал общий профиль WebView2 и не занимал следующий порт 47778+.
+        if (!Services.SingleInstance.TryAcquire())
+            Environment.Exit(0);
+#endif
+
         AppDomain.CurrentDomain.UnhandledException += (_, e) => LogCrash("AppDomain", e.ExceptionObject as Exception);
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {

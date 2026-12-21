@@ -67,6 +67,8 @@ public sealed class RainmeterServer
         try { _cts?.Cancel(); } catch { }
         try { _listener?.Stop(); } catch { }
         try { _listener?.Close(); } catch { }
+        try { _cts?.Dispose(); } catch { }
+        _cts = null;
         _listener = null;
     }
 
@@ -145,7 +147,7 @@ public sealed class RainmeterServer
         if (_timer.Finished)
             value = "Время вышло!";
         else if (_timer.IsRunning || _timer.IsPaused)
-            value = (_timer.Remaining < TimeSpan.Zero ? TimeSpan.Zero : _timer.Remaining).ToString(@"hh\:mm\:ss");
+            value = TimerEngine.FormatClock(_timer.Remaining);
         else
             value = "—";
         return "Таймер|" + value + "\n";
@@ -156,8 +158,8 @@ public sealed class RainmeterServer
         _timer.IsRunning,
         _timer.IsPaused,
         _timer.Finished,
-        Remaining = (_timer.Remaining < TimeSpan.Zero ? TimeSpan.Zero : _timer.Remaining).ToString(@"hh\:mm\:ss"),
-        Total = _timer.Total.ToString(@"hh\:mm\:ss"),
+        Remaining = TimerEngine.FormatClock(_timer.Remaining),
+        Total = TimerEngine.FormatClock(_timer.Total),
     });
 
     private string TextPayload()

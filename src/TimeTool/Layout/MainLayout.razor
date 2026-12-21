@@ -54,7 +54,12 @@
                 @Body
             </ChildContent>
             <ErrorContent Context="ex">
-                <div class="alert error" style="white-space:pre-wrap;">Ошибка страницы: @ex.GetType().Name: @ex.Message</div>
+                <div class="alert error" style="white-space:pre-wrap;">
+                    Ошибка страницы: @ex.GetType().Name: @ex.Message
+                    <div style="margin-top:8px;">
+                        <button type="button" class="btn btn-small" @onclick="RecoverError">Повторить</button>
+                    </div>
+                </div>
             </ErrorContent>
         </ErrorBoundary>
     </main>
@@ -81,13 +86,13 @@
                     <h3>События и отсчёты (главная)</h3>
                     <p>Событие: название, дата, необязательное время, <strong>заметка</strong>, <strong>повтор</strong> (не повторять / каждый день / каждую неделю / каждый месяц / каждый год), <strong>перенос выходных</strong> (если дата попала на субботу/воскресенье — сдвинуть на пятницу или понедельник, например зарплата 25-го, выпавшее на выходные, покажется пятницей) и <strong>напоминание</strong> (за час / 3 часа / 12 часов / день / 3 дня / вовремя). Для ежемесячных событий отсчёт идёт до ближайшего N-го числа и после наступления сам переключается на следующий месяц — удобно для «сколько до зарплаты». Список отсортирован по ближайшей дате и обновляется каждую секунду. Кнопка <strong>«Изменить»</strong> в карточке позволяет отредактировать событие, включая заметку.</p>
                     <p><strong>Наступление события</strong> — независимо от настроек напоминания: карточка подсвечивается красным с пометкой «наступило!», звучит сигнал, показывается баннер (а на Windows — toast и всплывающее окно трея). Просроченное однократное событие показывает «прошло N мин назад» красным, пока вы его не удалите или не перенесёте через «Изменить». Ближайшие события видны и на вкладке «Часы».</p>
-                    <p><strong>Rainmeter:</strong> пока TimeTool запущен (в т.ч. в трее), отсчёты доступны локально по адресу <code>http://127.0.0.1:47777/</code> — HTML-страница, <code>/events.json</code> и <code>/events.txt</code>. Готовые скины для Rainmeter (WebParser без плагинов и WebView2) лежат в папке <code>integrations/Rainmeter</code> репозитория.</p>
+                    <p><strong>Rainmeter:</strong> пока TimeTool запущен (в т.ч. в трее), данные доступны локально по адресу <code>http://127.0.0.1:47777/</code> — HTML-страница с отсчётами, <code>/events.json</code>, <code>/events.txt</code>, <code>/timer.json</code> и <code>/timer.txt</code>. Готовые скины для Rainmeter (часы, а также таймер и ближайшие события — без сторонних плагинов) лежат в папке <code>integrations/Rainmeter</code> репозитория.</p>
                     <p><strong>Умные напоминания:</strong> когда до события остаётся заданное время, вверху приложения появляется баннер со звуковым сигналом. Если приложение было закрыто, напоминание покажется при запуске (если событие прошло не более суток назад). Каждое напоминание срабатывает один раз на наступление. События запоминаются между запусками.</p>
                     <p>Кнопка <strong>«Копировать»</strong> копирует отсчёт в буфер в формате Markdown — вставьте в заметку Obsidian: <code>**Зарплата** — осталось 8 д 3 ч (до 25.12.2026 09:00)</code>.</p>
                 </section>
                 <section>
                     <h3>Секундомер</h3>
-                    <p>«Старт»/«Пауза», «Круг» фиксирует промежуточное время без остановки (номер круга, время круга и суммарное), «Сброс» обнуляет и очищает круги. Точность отображения — сотые доли секунды. <kbd>Пробел</kbd> — старт/пауза.</p>
+                    <p>«Старт»/«Пауза», «Отметить» фиксирует промежуточное время без остановки (номер круга, время круга и суммарное), «Сброс» обнуляет и очищает круги. Точность отображения — сотые доли секунды. <kbd>Пробел</kbd> — старт/пауза.</p>
                 </section>
                 <section>
                     <h3>Калькулятор времени и дат</h3>
@@ -137,13 +142,20 @@
     {
         if (!string.IsNullOrEmpty(Updates.LatestUrl))
         {
-            try { await JS.InvokeVoidAsync("open", Updates.LatestUrl, "_blank"); } catch { }
 #if WINDOWS
+            // один способ открытия — иначе ссылка открывалась дважды (JS open + Launcher)
             try { await Microsoft.Maui.ApplicationModel.Launcher.OpenAsync(Updates.LatestUrl); } catch { }
+#else
+            try { await JS.InvokeVoidAsync("open", Updates.LatestUrl, "_blank"); } catch { }
 #endif
         }
         _updateDismissed = true;
         try { await InvokeAsync(StateHasChanged); } catch (InvalidOperationException) { }
+    }
+
+    private void RecoverError()
+    {
+        try { _boundary?.Recover(); } catch { }
     }
 
     private void DismissUpdate() => _updateDismissed = true;
@@ -151,9 +163,17 @@
     /// <summary>Событие наступило (всегда, независимо от настроек напоминания).</summary>
     private async void OnOccurred(Services.EventItem item, DateTime at)
     {
-        _reminder = item;
-        _reminderAt = at;
-        try { await InvokeAsync(StateHasChanged); } catch (InvalidOperationException) { }
+        // событие приходит из фонового потока ReminderLoop — состояние меняем на UI-потоке
+        try
+        {
+            await InvokeAsync(() =>
+            {
+                _reminder = item;
+                _reminderAt = at;
+                StateHasChanged();
+            });
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
         await PlayEventSoundAsync(item);
 #if WINDOWS
         var body = $"Событие наступило ({at:dd.MM.yyyy HH:mm})" + (string.IsNullOrWhiteSpace(item.Note) ? "" : $" — {item.Note}");
@@ -165,13 +185,20 @@
     /// <summary>Таймер дошёл до нуля: звук + уведомления + баннер. Layout живёт всегда — срабатывает на любой вкладке.</summary>
     private async void OnTimerElapsed()
     {
+        try
+        {
+            await InvokeAsync(() =>
+            {
+                _timerElapsed = true;
+                StateHasChanged();
+            });
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
         await PlayTimerSoundAsync();
 #if WINDOWS
         Platforms.Windows.TrayService.ShowBalloon("TimeTool — таймер", "Время вышло!");
         Platforms.Windows.ToastNotifier.Show("TimeTool: таймер", "Время вышло!");
 #endif
-        _timerElapsed = true;
-        try { await InvokeAsync(StateHasChanged); } catch (InvalidOperationException) { }
     }
 
     private async Task PlayTimerSoundAsync()
@@ -202,15 +229,22 @@
 
     private async void OnRemind(Services.EventItem item, DateTime at)
     {
-        _reminder = item;
-        _reminderAt = at;
+        try
+        {
+            await InvokeAsync(() =>
+            {
+                _reminder = item;
+                _reminderAt = at;
+                StateHasChanged();
+            });
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
         await PlayEventSoundAsync(item);
 #if WINDOWS
         var body = DateTime.Now > at ? "Событие наступило!" : $"Осталось {FormatLeft(at - DateTime.Now)} (до {at:dd.MM.yyyy HH:mm})";
         Platforms.Windows.ToastNotifier.Show($"TimeTool: {item.Name}", body);
         Platforms.Windows.TrayService.ShowBalloon(item.Name, body);
 #endif
-        try { await InvokeAsync(StateHasChanged); } catch (InvalidOperationException) { }
     }
 
     /// <summary>Звук напоминания: кастомный файл события (≤8 МБ, base64 в WebView) либо стандартный сигнал.</summary>

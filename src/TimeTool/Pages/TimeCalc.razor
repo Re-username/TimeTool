@@ -213,16 +213,24 @@
         {
             if (ConvValue < 0)
                 return null;
-            return ConvUnit switch
+            try
             {
-                "seconds" => TimeSpan.FromSeconds(ConvValue),
-                "hours" => TimeSpan.FromHours(ConvValue),
-                "days" => TimeSpan.FromDays(ConvValue),
-                "weeks" => TimeSpan.FromDays(ConvValue * 7),
-                "months" => TimeSpan.FromDays(ConvValue * 30.4369),
-                "years" => TimeSpan.FromDays(ConvValue * 365.2425),
-                _ => TimeSpan.FromMinutes(ConvValue),
-            };
+                return ConvUnit switch
+                {
+                    "seconds" => TimeSpan.FromSeconds(ConvValue),
+                    "hours" => TimeSpan.FromHours(ConvValue),
+                    "days" => TimeSpan.FromDays(ConvValue),
+                    "weeks" => TimeSpan.FromDays((double)ConvValue * 7),
+                    "months" => TimeSpan.FromDays(ConvValue * 30.4369),
+                    "years" => TimeSpan.FromDays(ConvValue * 365.2425),
+                    _ => TimeSpan.FromMinutes(ConvValue),
+                };
+            }
+            catch (OverflowException)
+            {
+                // слишком большое значение — не роняем страницу, просто не показываем результат
+                return null;
+            }
         }
     }
 
@@ -247,28 +255,43 @@
         {
             if (ShiftValue < 0)
                 return "Интервал не может быть отрицательным.";
-            return null;
+            return TryComputeShift(out _) ? null : "Слишком большой интервал — результат вне допустимого диапазона дат.";
         }
     }
 
-    private DateTime? ShiftResult
+    private DateTime? ShiftResult => TryComputeShift(out var result) ? result : null;
+
+    /// <summary>Сдвиг даты с защитой от переполнений (огромные значения не должны ронять страницу).</summary>
+    private bool TryComputeShift(out DateTime result)
     {
-        get
+        result = default;
+        if (ShiftValue < 0)
+            return false;
+        try
         {
-            if (ShiftValue < 0)
-                return null;
             if (ShiftUnit == "months")
-                return ShiftSign == "-" ? BaseValue.AddMonths(-ShiftValue) : BaseValue.AddMonths(ShiftValue);
+            {
+                result = ShiftSign == "-" ? BaseValue.AddMonths(-ShiftValue) : BaseValue.AddMonths(ShiftValue);
+                return true;
+            }
             if (ShiftUnit == "years")
-                return ShiftSign == "-" ? BaseValue.AddYears(-ShiftValue) : BaseValue.AddYears(ShiftValue);
+            {
+                result = ShiftSign == "-" ? BaseValue.AddYears(-ShiftValue) : BaseValue.AddYears(ShiftValue);
+                return true;
+            }
             var amount = ShiftUnit switch
             {
                 "hours" => TimeSpan.FromHours(ShiftValue),
                 "days" => TimeSpan.FromDays(ShiftValue),
-                "weeks" => TimeSpan.FromDays(ShiftValue * 7),
+                "weeks" => TimeSpan.FromDays((double)ShiftValue * 7),
                 _ => TimeSpan.FromMinutes(ShiftValue),
             };
-            return ShiftSign == "-" ? BaseValue - amount : BaseValue + amount;
+            result = ShiftSign == "-" ? BaseValue - amount : BaseValue + amount;
+            return true;
+        }
+        catch (Exception ex) when (ex is OverflowException or ArgumentOutOfRangeException)
+        {
+            return false;
         }
     }
 

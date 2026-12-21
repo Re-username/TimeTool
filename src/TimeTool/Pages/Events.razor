@@ -5,6 +5,7 @@
 @inject IJSRuntime JS
 @inject Services.EventsStore Store
 @inject Services.TimeState State
+@implements IDisposable
 
 <PageTitle>События</PageTitle>
 
@@ -129,7 +130,7 @@
                     </div>
                     <div class="event-left">
                         <div class="event-count">@Services.EventsStore.FormatLeft(left, out var wasOverdue)</div>
-                        <div class="event-when">@left.TotalDays.ToString("0.#") дней</div>
+                        <div class="event-when">@(left < TimeSpan.Zero ? "просрочено" : $"{left.TotalDays:0.#} дней")</div>
                     </div>
                     <div class="event-actions">
                         <button type="button" class="btn btn-small" @onclick="() => Edit(e)" title="Изменить (название, дату, заметку…)">Изменить</button>
@@ -236,6 +237,17 @@
         _name = "";
         _note = "";
         _soundPath = "";
+        // возвращаем значения формы «нового события» по умолчанию
+        _date = DateTime.Today.AddDays(7);
+        _time = DateTime.Today;
+        _repeat = "monthly";
+        _weekend = "none";
+        _remind = "1440";
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
     }
 
     private async Task PickSound()

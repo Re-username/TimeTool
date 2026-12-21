@@ -9,6 +9,10 @@ public sealed class TimerEngine
 {
     private static readonly TimeSpan MaxTotal = new(999, 59, 59);
 
+    private readonly object _gate = new();
+    private DateTime _endAt;
+    private bool _loopActive;
+
     public TimeSpan Total { get; private set; } = TimeSpan.FromMinutes(5);
     public TimeSpan Remaining { get; private set; } = TimeSpan.FromMinutes(5);
     public bool IsRunning { get; private set; }
@@ -22,93 +26,152 @@ public sealed class TimerEngine
     /// <summary>Отсчёт дошёл до нуля (один раз на запуск).</summary>
     public event Action? Elapsed;
 
-    private DateTime _endAt;
-    private bool _loopActive;
+    /// <summary>Часы:минуты:секунды с общим числом часов (для таймеров от 24 часов — «25:00:00», а не «01:00:00»).</summary>
+    public static string FormatClock(TimeSpan t)
+    {
+        if (t < TimeSpan.Zero)
+            t = TimeSpan.Zero;
+        return $"{(int)t.TotalHours:D2}:{t.Minutes:D2}:{t.Seconds:D2}";
+    }
 
+    /// <summary>Задаёт длительность. Не трогает идущий/поставленный на паузу таймер.</summary>
     public void Arm(TimeSpan total)
     {
-        if (IsRunning)
-            return;
-        Total = total < TimeSpan.Zero ? TimeSpan.Zero : total > MaxTotal ? MaxTotal : total;
-        Remaining = Total;
-        Finished = false;
-        Changed?.Invoke();
+        var changed = false;
+        lock (_gate)
+        {
+            if (IsRunning || IsPaused)
+                return;
+            Total = total < TimeSpan.Zero ? TimeSpan.Zero : total > MaxTotal ? MaxTotal : total;
+            Remaining = Total;
+            Finished = false;
+            changed = true;
+        }
+        if (changed)
+            Changed?.Invoke();
     }
 
     public void Start()
     {
-        if (IsRunning || Total == TimeSpan.Zero)
-            return;
-        Remaining = Total;
-        IsPaused = false;
-        Finished = false;
-        IsRunning = true;
-        _endAt = DateTime.Now + Total;
-        EnsureLoop();
-        Changed?.Invoke();
+        var changed = false;
+        lock (_gate)
+        {
+            if (!IsRunning && Total != TimeSpan.Zero)
+            {
+                Remaining = Total;
+                IsPaused = false;
+                Finished = false;
+                IsRunning = true;
+                _endAt = DateTime.Now + Total;
+                EnsureLoopLocked();
+                changed = true;
+            }
+        }
+        if (changed)
+            Changed?.Invoke();
     }
 
     public void Pause()
     {
-        if (!IsRunning)
-            return;
-        Remaining = _endAt - DateTime.Now;
-        if (Remaining < TimeSpan.Zero)
-            Remaining = TimeSpan.Zero;
-        IsRunning = false;
-        IsPaused = true;
-        Changed?.Invoke();
+        var changed = false;
+        lock (_gate)
+        {
+            if (IsRunning)
+            {
+                Remaining = _endAt - DateTime.Now;
+                if (Remaining < TimeSpan.Zero)
+                    Remaining = TimeSpan.Zero;
+                IsRunning = false;
+                IsPaused = true;
+                changed = true;
+            }
+        }
+        if (changed)
+            Changed?.Invoke();
     }
 
     public void Resume()
     {
-        if (!IsPaused || Remaining <= TimeSpan.Zero)
-            return;
-        IsPaused = false;
-        IsRunning = true;
-        _endAt = DateTime.Now + Remaining;
-        EnsureLoop();
-        Changed?.Invoke();
+        var changed = false;
+        lock (_gate)
+        {
+            if (IsPaused && Remaining > TimeSpan.Zero)
+            {
+                IsPaused = false;
+                IsRunning = true;
+                _endAt = DateTime.Now + Remaining;
+                EnsureLoopLocked();
+                changed = true;
+            }
+        }
+        if (changed)
+            Changed?.Invoke();
     }
 
     public void Reset()
     {
-        IsRunning = false;
-        IsPaused = false;
-        Finished = false;
-        Remaining = Total;
+        lock (_gate)
+        {
+            IsRunning = false;
+            IsPaused = false;
+            Finished = false;
+            Remaining = Total;
+        }
         Changed?.Invoke();
     }
 
-    private void EnsureLoop()
+    // Вызывается под _gate
+    private void EnsureLoopLocked()
     {
         if (_loopActive)
             return;
         _loopActive = true;
-        _ = Task.Run(async () =>
+        _ = Task.Run(LoopAsync);
+    }
+
+    private async Task LoopAsync()
+    {
+        try
         {
-            try
+            while (true)
             {
-                while (IsRunning)
+                var finished = false;
+                lock (_gate)
                 {
+                    if (!IsRunning)
+                        break;
                     var left = _endAt - DateTime.Now;
                     Remaining = left < TimeSpan.Zero ? TimeSpan.Zero : left;
                     if (left <= TimeSpan.Zero)
                     {
+                        Remaining = TimeSpan.Zero;
                         IsRunning = false;
                         Finished = true;
-                        try { Elapsed?.Invoke(); } catch { }
+                        finished = true;
                     }
-                    Changed?.Invoke();
-                    if (IsRunning)
-                        await Task.Delay(100);
                 }
+
+                if (finished)
+                    try { Elapsed?.Invoke(); } catch { }
+                Changed?.Invoke();
+
+                if (!finished)
+                    await Task.Delay(100);
             }
-            finally
+        }
+        finally
+        {
+            var restart = false;
+            lock (_gate)
             {
                 _loopActive = false;
-                Changed?.Invoke();
+                // Гонка Pause→Resume, пока старый цикл уже выходил: подхватываем запуск
+                restart = IsRunning;
+                if (restart)
+                    EnsureLoopLocked();
             }
-        });
+            Changed?.Invoke();
+            _ = restart;
+        }
     }
 }

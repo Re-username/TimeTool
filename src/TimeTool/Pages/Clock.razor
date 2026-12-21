@@ -30,7 +30,7 @@
         </div>
         <div class="settings-grid">
             <label>Часовой пояс
-                <select @bind="State.TimeZoneId" @bind:after="State.NotifyChanged">
+                <select @bind="State.TimeZoneId" @bind:after="OnTimeZoneChanged">
                     @foreach (var z in _zones)
                     {
                         <option value="@z.Id">@z.DisplayName</option>
@@ -135,7 +135,9 @@
             var now = DateTime.Now;
             _events = Store.Events
                 .Select(e => (e, next: Services.EventsStore.NextOccurrence(e, now)))
-                .Where(x => x.next - now <= TimeSpan.FromDays(2) || Services.EventsStore.IsOverdue(x.e, now))
+                // ближайшие 2 дня (и только что наступившие — для красной подсветки);
+                // давно просроченные однократные события не занимают слоты
+                .Where(x => x.next >= now.AddMinutes(-2) && x.next - now <= TimeSpan.FromDays(2))
                 .OrderBy(x => x.next)
                 .Take(6)
                 .Select(x => (x.e, x.next,
@@ -164,6 +166,8 @@
                     State.ShowSeconds = s.ShowSeconds;
                     _autoNtp = s.AutoNtp;
                     _format = s.Use24Hours ? "24" : "12";
+                    // сбрасываем кэш пояса: TickLoop мог успеть закэшировать локальный пояс до загрузки
+                    State.NotifyChanged();
                 }
             }
 #if WINDOWS
@@ -248,6 +252,12 @@
 #if WINDOWS
         Platforms.Windows.Autostart.Set(_autoStart);
 #endif
+        await SaveAsync();
+    }
+
+    private async Task OnTimeZoneChanged()
+    {
+        State.NotifyChanged();
         await SaveAsync();
     }
 

@@ -1,13 +1,14 @@
 @namespace TimeTool.Pages
 @page "/stopwatch"
 @inject IJSRuntime JS
+@implements IDisposable
 
 <PageTitle>Секундомер</PageTitle>
 
 <div class="page" tabindex="0" @onkeydown="OnKeyDown">
     <h2>Секундомер</h2>
 
-    <div class="big-display">@Elapsed.ToString(@"mm\:ss\.ff")</div>
+    <div class="big-display">@FormatTime(Elapsed)</div>
 
     <div class="controls">
         @if (!IsRunning && !IsPaused)
@@ -40,8 +41,8 @@
                     {
                         <tr>
                             <td>@(i + 1)</td>
-                            <td>@Laps[i].Lap.ToString(@"mm\:ss\.ff")</td>
-                            <td>@Laps[i].Total.ToString(@"mm\:ss\.ff")</td>
+                            <td>@FormatTime(Laps[i].Lap)</td>
+                            <td>@FormatTime(Laps[i].Total)</td>
                         </tr>
                     }
                 </tbody>
@@ -136,5 +137,18 @@
         else
             Start();
         return Task.CompletedTask;
+    }
+
+    /// <summary>Часы:минуты:секунды.сотые — без обнуления минут после 60 минут.</summary>
+    private static string FormatTime(TimeSpan t)
+    {
+        if (t < TimeSpan.Zero)
+            t = TimeSpan.Zero;
+        return $"{(int)t.TotalHours:D2}:{t.Minutes:D2}:{t.Seconds:D2}.{t.Milliseconds / 10:D2}";
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
     }
 }

@@ -7,7 +7,7 @@ public sealed class EventItem
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "";
     public DateTime Date { get; set; } = DateTime.Today.AddDays(7);
-    public string Repeat { get; set; } = "none"; // none | monthly | yearly
+    public string Repeat { get; set; } = "none"; // none | daily | weekly | monthly | yearly
     public int RemindLeadMinutes { get; set; } // 0 — без предварительного напоминания, -1 — вовремя
     public string? SoundPath { get; set; } // кастомный звук напоминания (wav/mp3/ogg), пусто — стандартный
     public string WeekendShift { get; set; } = "none"; // none | friday | monday — перенос выпадения на выходные
@@ -20,12 +20,18 @@ public sealed class EventsStore
     private const string StorageKey = "timetool-events";
     private const string FiredKey = "timetool-events-fired";
 
+    private readonly object _gate = new();
     private readonly List<EventItem> _events = new();
     private readonly HashSet<string> _fired = new();
+    private readonly Queue<string> _firedOrder = new();
     private IJSRuntime? _js;
-    private bool _initialized;
+    private Task? _initTask;
 
-    public IReadOnlyList<EventItem> Events => _events;
+    /// <summary>Снимок списка событий (безопасно читать из любого потока).</summary>
+    public IReadOnlyList<EventItem> Events
+    {
+        get { lock (_gate) return _events.ToList(); }
+    }
 
     public event Action? Changed;
     /// <summary>Предварительное напоминание (lead) — только если настроено у события.</summary>
@@ -33,11 +39,21 @@ public sealed class EventsStore
     /// <summary>Событие наступило — сигналит ВСЕГДА, независимо от настройки напоминания.</summary>
     public event Action<EventItem, DateTime>? Occurred;
 
-    public async Task InitAsync(IJSRuntime js)
+    /// <summary>
+    /// Загружает события из localStorage один раз. Повторные/параллельные вызовы ждут
+    /// одну и ту же загрузку, чтобы страница не начинала работать с пустым списком.
+    /// </summary>
+    public Task InitAsync(IJSRuntime js)
     {
-        if (_initialized)
-            return;
-        _initialized = true;
+        lock (_gate)
+        {
+            _initTask ??= InitCoreAsync(js);
+            return _initTask;
+        }
+    }
+
+    private async Task InitCoreAsync(IJSRuntime js)
+    {
         _js = js;
         try
         {
@@ -46,12 +62,12 @@ public sealed class EventsStore
             {
                 var list = System.Text.Json.JsonSerializer.Deserialize<List<EventItem>>(json);
                 if (list is not null)
-                    _events.AddRange(list);
+                    lock (_gate) _events.AddRange(list);
             }
             var fired = await js.InvokeAsync<string?>("localStorage.getItem", FiredKey);
             if (!string.IsNullOrEmpty(fired))
                 foreach (var key in fired.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-                    _fired.Add(key);
+                    MarkFired(key);
         }
         catch { }
 
@@ -60,14 +76,14 @@ public sealed class EventsStore
 
     public async Task AddAsync(EventItem item)
     {
-        _events.Add(item);
+        lock (_gate) _events.Add(item);
         await SaveAsync();
         Changed?.Invoke();
     }
 
     public async Task RemoveAsync(string id)
     {
-        _events.RemoveAll(e => e.Id == id);
+        lock (_gate) _events.RemoveAll(e => e.Id == id);
         await SaveAsync();
         Changed?.Invoke();
     }
@@ -75,10 +91,13 @@ public sealed class EventsStore
     /// <summary>Обновляет поля события (редактирование, включая заметку).</summary>
     public async Task UpdateAsync(string id, Action<EventItem> mutate)
     {
-        var e = _events.FirstOrDefault(x => x.Id == id);
-        if (e is null)
-            return;
-        mutate(e);
+        lock (_gate)
+        {
+            var e = _events.FirstOrDefault(x => x.Id == id);
+            if (e is null)
+                return;
+            mutate(e);
+        }
         await SaveAsync();
         Changed?.Invoke();
     }
@@ -87,9 +106,10 @@ public sealed class EventsStore
     {
         try
         {
+            string json;
+            lock (_gate) json = System.Text.Json.JsonSerializer.Serialize(_events);
             if (_js is not null)
-                await _js.InvokeVoidAsync("localStorage.setItem", StorageKey,
-                    System.Text.Json.JsonSerializer.Serialize(_events));
+                await _js.InvokeVoidAsync("localStorage.setItem", StorageKey, json);
         }
         catch { }
     }
@@ -98,8 +118,10 @@ public sealed class EventsStore
     {
         try
         {
+            string data;
+            lock (_gate) data = string.Join('\n', _fired);
             if (_js is not null)
-                await _js.InvokeVoidAsync("localStorage.setItem", FiredKey, string.Join('\n', _fired));
+                await _js.InvokeVoidAsync("localStorage.setItem", FiredKey, data);
         }
         catch { }
     }
@@ -121,19 +143,22 @@ public sealed class EventsStore
         }
         if (e.Repeat == "monthly")
         {
-            var day = Math.Clamp(e.Date.Day, 1, 28);
-            var c = new DateTime(from.Year, from.Month, day, e.Date.Hour, e.Date.Minute, 0);
+            // Кандидат — N-е число текущего месяца (с клампом по длине месяца).
+            // Сравниваем именно с ним, а не с «28-м»: иначе события 29–31 чисел
+            // пропускали бы текущий месяц, как только миновало 28-е.
+            var month = new DateTime(from.Year, from.Month, 1, e.Date.Hour, e.Date.Minute, 0);
+            var c = ClampDay(month, e.Date.Day);
             if (c <= from)
-                c = c.AddMonths(1);
-            return ClampDay(c, e.Date.Day);
+                c = ClampDay(month.AddMonths(1), e.Date.Day);
+            return c;
         }
         if (e.Repeat == "yearly")
         {
-            var day = Math.Clamp(e.Date.Day, 1, 28);
-            var c = new DateTime(from.Year, e.Date.Month, day, e.Date.Hour, e.Date.Minute, 0);
+            var year = new DateTime(from.Year, e.Date.Month, 1, e.Date.Hour, e.Date.Minute, 0);
+            var c = ClampDay(year, e.Date.Day);
             if (c <= from)
-                c = c.AddYears(1);
-            return ClampDay(c, e.Date.Day);
+                c = ClampDay(year.AddYears(1), e.Date.Day);
+            return c;
         }
         return e.Date;
     }
@@ -142,12 +167,30 @@ public sealed class EventsStore
     public static DateTime NextOccurrence(EventItem e, DateTime from)
     {
         var d = NextOccurrenceCore(e, from);
-        if (e.WeekendShift == "none")
+        if (e.WeekendShift is not ("friday" or "monday"))
             return d;
-        var shifted = ApplyWeekendShift(d, e.WeekendShift);
-        // перенос назад (на пятницу) имеет смысл только если пятница ещё впереди;
-        // иначе оставляем исходную дату (интерпретация: переносили уже нечего)
-        return shifted > from ? shifted : d;
+
+        if (e.Repeat == "none")
+        {
+            // Однократное событие: его фактическая дата — уже с переносом
+            // (может быть в прошлом, если перенесённый день прошёл).
+            return ApplyWeekendShift(d, e.WeekendShift);
+        }
+
+        // Повторяющееся: если перенос назад (на пятницу) оказался в прошлом,
+        // берём следующее наступление и снова применяем перенос. Иначе после
+        // пятницы отсчёт «прыгал» бы обратно на субботу.
+        for (var i = 0; i < 400; i++)
+        {
+            var shifted = ApplyWeekendShift(d, e.WeekendShift);
+            if (shifted > from)
+                return shifted;
+            var next = NextOccurrenceCore(e, d);
+            if (next <= d)
+                break;
+            d = next;
+        }
+        return ApplyWeekendShift(d, e.WeekendShift);
     }
 
     /// <summary>
@@ -164,7 +207,7 @@ public sealed class EventsStore
 
     /// <summary>Однократное событие, время которого прошло (для красного «просрочено»).</summary>
     public static bool IsOverdue(EventItem e, DateTime now)
-        => e.Repeat == "none" && e.Date < now;
+        => e.Repeat == "none" && NextOccurrence(e, now) < now;
 
     private static DateTime ApplyWeekendShift(DateTime d, string mode) => mode switch
     {
@@ -200,54 +243,67 @@ public sealed class EventsStore
     /// <summary>
     /// Цикл напоминаний. Два независимых срабатывания на каждое наступление:
     /// «due» — в момент события (ВСЕГДА, вне зависимости от настроек) и
-    /// «lead» — заранее (только если RemindLeadMinutes != 0).
+    /// «lead» — заранее (только если RemindLeadMinutes &gt; 0).
     /// Пропущенные (приложение было закрыто) показываются при запуске — окно сутки.
+    /// Ключи _fired: "{id}:{тики наступления}:due|lead" — формат совместим с прежними версиями.
     /// </summary>
     private async Task ReminderLoop()
     {
+        var missedWindow = TimeSpan.FromHours(24);
         while (true)
         {
             try
             {
                 var now = DateTime.Now;
-                foreach (var e in _events.ToList())
+                List<EventItem> snapshot;
+                lock (_gate) snapshot = _events.ToList();
+
+                foreach (var e in snapshot)
                 {
+                    // 1) «Наступило» — всегда. Ищем наступление, которое уже произошло
+                    //    (не раньше missedWindow назад). Для повторяющихся событий
+                    //    NextOccurrence(e, now) уже указывает на следующий период,
+                    //    поэтому берём срез «на missedWindow назад» и находим прошедшее.
+                    var occ = NextOccurrence(e, now - missedWindow - TimeSpan.FromSeconds(1));
+                    if (occ <= now && now - occ <= missedWindow)
+                    {
+                        var dueKey = $"{e.Id}:{occ.Ticks}:due";
+                        if (!IsFired(dueKey))
+                        {
+                            // Совместимость со старыми данными: прежняя версия для
+                            // однократного события с переносом выходных писала ключ
+                            // по исходной (неперенесённой) дате — не шлём дубль.
+                            var legacyKey = $"{e.Id}:{e.Date.Ticks}:due";
+                            if (e.Repeat == "none" && legacyKey != dueKey && IsFired(legacyKey))
+                            {
+                                MarkFired(dueKey);
+                            }
+                            else
+                            {
+                                MarkFired(dueKey);
+                                _ = SaveFiredAsync();
+                                Occurred?.Invoke(e, occ);
+                            }
+                        }
+                    }
+
+                    // «вовремя» (-1) отдельно не шлём: его роль уже выполняет сигнал
+                    // «наступило» выше (иначе были бы двойные баннер/звук/toast).
+                    if (e.RemindLeadMinutes <= 0)
+                        continue;
+
+                    // 2) Предварительное напоминание (lead) — до ближайшего будущего наступления.
                     var next = NextOccurrence(e, now);
-                    var key = $"{e.Id}:{next.Ticks}";
-
-                    // наступление — сигналим всегда, даже без настроенного напоминания
-                    if (now >= next && now - next <= TimeSpan.FromHours(24) && _fired.Add(key + ":due"))
-                    {
-                        TrimFired();
-                        _ = SaveFiredAsync();
-                        Occurred?.Invoke(e, next);
-                    }
-
-                    if (e.RemindLeadMinutes == 0)
-                        continue;
-                    if (_fired.Contains(key + ":lead"))
+                    var lead = TimeSpan.FromMinutes(e.RemindLeadMinutes);
+                    if (next - now > lead || now - next > missedWindow)
                         continue;
 
-                    bool due;
-                    if (e.RemindLeadMinutes < 0)
-                    {
-                        // «вовремя»: в момент события и окно сутки после (если приложение было закрыто)
-                        due = now >= next && now - next <= TimeSpan.FromHours(24);
-                    }
-                    else
-                    {
-                        // заранее (lead); если приложение было закрыто — показать и только что прошедшее
-                        var lead = TimeSpan.FromMinutes(e.RemindLeadMinutes);
-                        due = next - now <= lead && now - next <= TimeSpan.FromHours(24);
-                    }
-
-                    if (due)
-                    {
-                        _fired.Add(key + ":lead");
-                        TrimFired();
-                        _ = SaveFiredAsync();
-                        Remind?.Invoke(e, next);
-                    }
+                    var leadKey = $"{e.Id}:{next.Ticks}:lead";
+                    if (IsFired(leadKey))
+                        continue;
+                    MarkFired(leadKey);
+                    _ = SaveFiredAsync();
+                    Remind?.Invoke(e, next);
                 }
             }
             catch { }
@@ -255,9 +311,25 @@ public sealed class EventsStore
         }
     }
 
-    private void TrimFired()
+    private bool IsFired(string key)
     {
-        while (_fired.Count > 500)
-            _fired.Remove(_fired.First());
+        lock (_gate) return _fired.Contains(key);
+    }
+
+    private void MarkFired(string key)
+    {
+        lock (_gate)
+        {
+            if (_fired.Add(key))
+                _firedOrder.Enqueue(key);
+            TrimFiredLocked();
+        }
+    }
+
+    /// <summary>Оставляем не больше 500 последних срабатываний (очередь хранит порядок добавления).</summary>
+    private void TrimFiredLocked()
+    {
+        while (_fired.Count > 500 && _firedOrder.Count > 0)
+            _fired.Remove(_firedOrder.Dequeue());
     }
 }

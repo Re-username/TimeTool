@@ -11,15 +11,15 @@
     <h2>Таймер обратного отсчёта</h2>
 
     <div class="duration-row">
-        <label>Часы<input type="number" min="0" max="999" @bind="Hours" disabled="@Engine.IsRunning" /></label>
-        <label>Минуты<input type="number" min="0" max="59" @bind="Minutes" disabled="@Engine.IsRunning" /></label>
-        <label>Секунды<input type="number" min="0" max="59" @bind="Seconds" disabled="@Engine.IsRunning" /></label>
+        <label>Часы<input type="number" min="0" max="999" @bind="Hours" @bind:after="OnDurationChanged" disabled="@DurationLocked" /></label>
+        <label>Минуты<input type="number" min="0" max="59" @bind="Minutes" @bind:after="OnDurationChanged" disabled="@DurationLocked" /></label>
+        <label>Секунды<input type="number" min="0" max="59" @bind="Seconds" @bind:after="OnDurationChanged" disabled="@DurationLocked" /></label>
     </div>
 
     <div class="presets">
         @foreach (var p in Presets)
         {
-            <button type="button" class="btn" @onclick="() => SetPreset(p)" disabled="@Engine.IsRunning">@PresetText(p)</button>
+            <button type="button" class="btn" @onclick="() => SetPreset(p)" disabled="@DurationLocked">@PresetText(p)</button>
         }
     </div>
 
@@ -62,7 +62,8 @@
     private int Seconds { get; set; }
     private string _soundPath = "";
 
-    private string Display => Engine.Remaining < TimeSpan.Zero ? TimeSpan.Zero.ToString(@"hh\:mm\:ss") : Engine.Remaining.ToString(@"hh\:mm\:ss");
+    private bool DurationLocked => Engine.IsRunning || Engine.IsPaused;
+    private string Display => Services.TimerEngine.FormatClock(Engine.Remaining);
     private int ProgressPercent => Engine.Total == TimeSpan.Zero ? 0 : Math.Min(100, (int)(100 * (1 - Engine.Remaining.TotalSeconds / Engine.Total.TotalSeconds)));
 
     protected override void OnInitialized()
@@ -92,7 +93,10 @@
                     Seconds = s.Seconds;
                     _soundPath = s.SoundPath ?? "";
                     Engine.SoundPath = _soundPath;
-                    Engine.Arm(CalcTotal());
+                    // Не сбрасываем идущий/поставленный на паузу/только что завершённый таймер:
+                    // движок — синглтон и живёт дольше страницы.
+                    if (!Engine.IsRunning && !Engine.IsPaused && !Engine.Finished)
+                        Engine.Arm(CalcTotal());
                     await InvokeAsync(StateHasChanged);
                 }
             }
@@ -124,6 +128,14 @@
         Minutes = p.m;
         Seconds = p.s;
         Engine.Arm(CalcTotal());
+        _ = SaveAsync();
+    }
+
+    private void OnDurationChanged()
+    {
+        if (!Engine.IsRunning && !Engine.IsPaused)
+            Engine.Arm(CalcTotal());
+        _ = SaveAsync();
     }
 
     private void Start()
