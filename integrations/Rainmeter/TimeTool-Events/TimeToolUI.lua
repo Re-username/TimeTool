@@ -1,21 +1,54 @@
 -- TimeTool-Events UI controller (ASCII only; Russian strings come from skin variables)
--- Layout v2.0 "cyberdeck": 320px panel, 300px inner cards, 38px event rows, no overlapping text.
+-- Layout v2.1: 320px panel, larger small text, 42px rows, marquee for long event names.
+-- Update=40ms (25 fps) is used only for smooth marquee; data/UI logic runs once per second.
 local ROWS = 16
 local PORTS = {47777, 47778, 47779, 47780, 47781, 47782, 47783, 47784, 47785, 47786}
-local LIST_Y = 128
-local LIST_EMPTY_H = 56
-local ROW0 = 148
-local ROW_H = 38
+local TICKS_PER_SEC = 25
+local DATA_TICKS = 25
+local LIST_Y = 133
+local LIST_EMPTY_H = 60
+local ROW0 = 155
+local ROW_H = 42
 local BAR_MAX = 284
-local THEMES = {
-  empty   = { fill = '13,19,26,236', stroke = '34,48,62,255',   bar = '70,90,105',   value = '125,145,160' },
-  offline = { fill = '13,19,26,236', stroke = '34,48,62,255',   bar = '70,90,105',   value = '125,145,160' },
-  event   = { fill = '18,35,63,236', stroke = '46,120,255,200', bar = '46,120,255',  value = '235,243,250' },
-  timer   = { fill = '18,48,63,236', stroke = '44,201,255,200', bar = '44,201,255',  value = '235,243,250' },
-  pause   = { fill = '52,43,22,236', stroke = '255,170,0,200',  bar = '255,170,0',   value = '235,243,250' },
-  done    = { fill = '18,48,63,236', stroke = '44,201,255,200', bar = '44,201,255',  value = '235,243,250' },
+
+-- marquee geometry (must match default.ini and cyberpunk.ini)
+local HERO_NAME_W = 284
+local HERO_FONT_PT = 18
+local HERO_SPEED = 56
+local ROW_NAME_W = 190
+local ROW_FONT_PT = 9.5
+local ROW_SPEED = 40
+local CHAR_ADVANCE_PER_PT = 0.7333  -- Consolas advance 0.55em * 96/72
+local MARQ_START_TICKS = 20         -- 0.8s pause at the start of the text (each loop)
+local MARQ_SEP = '   //   '  -- ASCII separator between looped copies (Lua strings are ANSI in Rainmeter)
+
+local PALETTES = {
+  default = {
+    empty   = { fill = '13,19,26,236', stroke = '34,48,62,255',   bar = '70,90,105',  value = '125,145,160', tag = '122,150,172', sub = '150,175,195' },
+    offline = { fill = '13,19,26,236', stroke = '34,48,62,255',   bar = '70,90,105',  value = '125,145,160', tag = '122,150,172', sub = '150,175,195' },
+    event   = { fill = '18,35,63,236', stroke = '46,120,255,200', bar = '46,120,255', value = '235,243,250', tag = '122,150,172', sub = '150,175,195' },
+    timer   = { fill = '18,48,63,236', stroke = '44,201,255,200', bar = '44,201,255', value = '235,243,250', tag = '122,150,172', sub = '150,175,195' },
+    pause   = { fill = '52,43,22,236', stroke = '255,170,0,200',  bar = '255,170,0',  value = '235,243,250', tag = '122,150,172', sub = '150,175,195' },
+    done    = { fill = '18,48,63,236', stroke = '44,201,255,200', bar = '44,201,255', value = '235,243,250', tag = '122,150,172', sub = '150,175,195' },
+  },
+  cyberpunk = {
+    empty   = { fill = '22,22,22,245', stroke = '42,42,42,255',    bar = '42,42,42',    value = '138,138,138', tag = '138,138,138', sub = '138,138,138' },
+    offline = { fill = '22,22,22,245', stroke = '42,42,42,255',    bar = '42,42,42',    value = '138,138,138', tag = '138,138,138', sub = '138,138,138' },
+    event   = { fill = '31,31,31,245', stroke = '44,201,255,230',  bar = '44,201,255',  value = '214,214,214', tag = '44,201,255',  sub = '160,160,160' },
+    timer   = { fill = '31,31,31,245', stroke = '44,201,255,230',  bar = '44,201,255',  value = '44,201,255',  tag = '44,201,255',  sub = '160,160,160' },
+    pause   = { fill = '31,31,31,245', stroke = '255,46,166,230',  bar = '255,46,166',  value = '255,46,166',  tag = '255,46,166',  sub = '160,160,160' },
+    done    = { fill = '31,31,31,245', stroke = '168,255,62,230',  bar = '168,255,62',  value = '168,255,62',  tag = '168,255,62',  sub = '160,160,160' },
+  },
 }
+
 local visible = {}
+local marquee = {}
+local frame = 0
+local dirty = false
+local heroText = ''
+local rowText = {}
+local showCount = 0
+local activePalette = PALETTES.default
 local lastH = nil
 local lastListH = nil
 local lastBarW = -1
@@ -44,10 +77,23 @@ local function setopt(meter, opt, val)
   SKIN:Bang('!SetOption', meter, opt, val)
 end
 
+local function setvar(name, val)
+  SKIN:Bang('!SetVariable', name, val)
+end
+
 local function stripBom(s)
   s = s:gsub('^\239\187\191', '')
   s = s:gsub('^%?+', '')
   return s
+end
+
+local function utf8len(s)
+  local n = 0
+  for i = 1, #s do
+    local b = string.byte(s, i)
+    if b < 128 or b >= 192 then n = n + 1 end
+  end
+  return n
 end
 
 local function splitEvents(raw)
@@ -167,23 +213,28 @@ local function eventProgress()
 end
 
 local function hideRow(i)
+  setopt('MeterEventClip' .. i, 'Hidden', '1')
   setopt('MeterEvent' .. i, 'Hidden', '1')
   setopt('MeterDate' .. i, 'Hidden', '1')
   setopt('MeterLeft' .. i, 'Hidden', '1')
   setopt('MeterSep' .. i, 'Hidden', '1')
+  setopt('MeterEvent' .. i, 'X', '0')
   -- move hidden meters inside the panel so DynamicWindowSize does not grow to them
-  setopt('MeterEvent' .. i, 'Y', '8')
+  setopt('MeterEventClip' .. i, 'Y', '8')
   setopt('MeterDate' .. i, 'Y', '8')
   setopt('MeterLeft' .. i, 'Y', '8')
   setopt('MeterSep' .. i, 'Y', '8')
+  marquee['row' .. i] = nil
+  rowText[i] = nil
 end
 
 local function showRow(i)
   local base = ROW0 + (i - 1) * ROW_H
-  setopt('MeterEvent' .. i, 'Y', tostring(base + 1))
+  setopt('MeterEventClip' .. i, 'Y', tostring(base + 1))
   setopt('MeterDate' .. i, 'Y', tostring(base + 3))
-  setopt('MeterLeft' .. i, 'Y', tostring(base + 19))
-  setopt('MeterSep' .. i, 'Y', tostring(base + 34))
+  setopt('MeterLeft' .. i, 'Y', tostring(base + 22))
+  setopt('MeterSep' .. i, 'Y', tostring(base + 38))
+  setopt('MeterEventClip' .. i, 'Hidden', '0')
   setopt('MeterEvent' .. i, 'Hidden', '0')
   setopt('MeterDate' .. i, 'Hidden', '0')
   setopt('MeterLeft' .. i, 'Hidden', '0')
@@ -193,11 +244,13 @@ end
 local function applyTheme(key)
   if lastTheme == key then return end
   lastTheme = key
-  local t = THEMES[key] or THEMES.empty
-  SKIN:Bang('!SetVariable', 'HeroFill', t.fill)
-  SKIN:Bang('!SetVariable', 'HeroStroke', t.stroke)
-  SKIN:Bang('!SetVariable', 'BarColor', t.bar)
-  SKIN:Bang('!SetVariable', 'HeroValueColor', t.value)
+  local t = activePalette[key] or activePalette.empty
+  setvar('HeroFill', t.fill)
+  setvar('HeroStroke', t.stroke)
+  setvar('BarColor', t.bar)
+  setvar('HeroValueColor', t.value)
+  setvar('HeroTagColor', t.tag)
+  setvar('HeroSubColor', t.sub)
 end
 
 local function toggleProbes(live)
@@ -205,34 +258,89 @@ local function toggleProbes(live)
     local want = live[port] == true
     if want and not probeEnabled[port] then
       probeEnabled[port] = true
-      SKIN:Bang('!SetVariable', 'POK' .. port, '0')
-      setopt('MeasureProbe' .. port, 'UpdateRate', '1')
+      setvar('POK' .. port, '0')
+      setopt('MeasureProbe' .. port, 'UpdateRate', tostring(TICKS_PER_SEC))
       setopt('MeasureProbe' .. port, 'Disabled', '0')
       SKIN:Bang('!UpdateMeasure', 'MeasureProbe' .. port)
     elseif (not want) and probeEnabled[port] then
       probeEnabled[port] = false
       setopt('MeasureProbe' .. port, 'UpdateRate', '0')
       setopt('MeasureProbe' .. port, 'Disabled', '1')
-      SKIN:Bang('!SetVariable', 'POK' .. port, '0')
+      setvar('POK' .. port, '0')
     end
   end
 end
 
-function Initialize()
-  visible = {}
-  lastH = nil
-  lastListH = nil
-  lastBarW = -1
-  lastOffline = nil
-  lastTheme = nil
-  currentEventPort = 47777
-  finishedSince = nil
-  probeEnabled = {}
-  lastScanTrigger = 0
-  scanPending = false
+-- Marquee "cylinder": the text is repeated with a separator and scrolls left.
+-- One full period later the copy at offset 0 looks exactly like the original start, so the
+-- loop is seamless (no teleport); it pauses at the beginning of the text, then scrolls again.
+-- Returns x offset (<= 0), display text, and whether any option needs to be applied.
+local function marqueeState(key, text, availW, fontPt, speedPx)
+  local st = marquee[key]
+  local textW = utf8len(text) * fontPt * CHAR_ADVANCE_PER_PT
+  local overflow = textW - availW
+  if overflow <= 1 then
+    if (not st) or st.text ~= text or st.mode ~= 'static' then
+      marquee[key] = { text = text, mode = 'static', phase = 'static', t = 0, offset = 0, x = 0, display = text }
+      return 0, text, true
+    end
+    return 0, text, false
+  end
+  local sepW = utf8len(MARQ_SEP) * fontPt * CHAR_ADVANCE_PER_PT
+  local period = textW + sepW
+  local display = text .. MARQ_SEP .. text
+  if (not st) or st.text ~= text or st.mode == 'static' then
+    marquee[key] = { text = text, mode = 'scroll', phase = 'start', t = 0, offset = 0, x = 0, period = period, display = display }
+    return 0, display, true
+  end
+  if st.phase == 'start' then
+    st.t = st.t + 1
+    st.offset = 0
+    if st.t >= MARQ_START_TICKS then st.phase = 'scroll'; st.t = 0 end
+  else
+    st.offset = st.offset - speedPx / TICKS_PER_SEC
+    if st.offset <= -st.period then
+      -- the looped copy is now exactly at the starting position: pause here, no visual jump
+      st.offset = 0
+      st.phase = 'start'
+      st.t = 0
+    end
+  end
+  local x = math.floor(st.offset + 0.5)
+  if x > 0 then x = 0 end
+  local changed = (x ~= st.x) or (st.display ~= display)
+  st.x = x
+  st.display = display
+  return x, display, changed
 end
 
-function Update()
+local function applyMeterMarquee(key, meter, text, availW, fontPt, speedPx)
+  local x, display, changed = marqueeState(key, text, availW, fontPt, speedPx)
+  if changed then
+    setopt(meter, 'Text', display)
+    setopt(meter, 'X', tostring(x))
+    return true
+  end
+  return false
+end
+
+local function applyAllMarquee()
+  local changed = false
+  if applyMeterMarquee('hero', 'MeterHero', heroText, HERO_NAME_W, HERO_FONT_PT, HERO_SPEED) then
+    changed = true
+  end
+  for i = 1, showCount do
+    if visible[i] == true then
+      local text = rowText[i] or ''
+      if applyMeterMarquee('row' .. i, 'MeterEvent' .. i, text, ROW_NAME_W, ROW_FONT_PT, ROW_SPEED) then
+        changed = true
+      end
+    end
+  end
+  return changed
+end
+
+local function updateData()
   local txtDash = SKIN:GetVariable('TxtDash')
   local txtOffline = SKIN:GetVariable('TxtOffline')
   local txtOfflineSub = SKIN:GetVariable('TxtOfflineSub')
@@ -247,8 +355,6 @@ function Update()
   local txtPaused = SKIN:GetVariable('TxtPaused')
 
   -- 1) Hidden port scan via Rainmeter RunCommand (no console window).
-  --    Every 3 seconds check which 127.0.0.1:47777..47786 ports are listening,
-  --    and enable probes only for those ports.
   local now = os.time()
   if (not scanPending) and (lastScanTrigger == 0 or now - lastScanTrigger >= 3) then
     lastScanTrigger = now
@@ -263,17 +369,14 @@ function Update()
       local text = (mScan:GetStringValue()) or ''
       toggleProbes(parseLivePorts(text))
     elseif (not scanState) or scanState < 0 then
-      -- command did not start (possible on the very first skin update): retry on next update
       scanPending = false
       lastScanTrigger = 0
     elseif scanState == 0 and (os.time() - lastScanTrigger) > 5 then
-      -- safety timeout
       scanPending = false
     end
   end
 
   -- 2) Find reachable TimeTool instances among enabled probes.
-  --    Prefer an instance with an active timer (running/paused), then a finished one.
   local primaryPort = nil
   local runningPort = nil
   local finishedPort = nil
@@ -302,7 +405,7 @@ function Update()
   end
 
   if offline ~= lastOffline then
-    SKIN:Bang('!SetVariable', 'Offline', offline and '1' or '0')
+    setvar('Offline', offline and '1' or '0')
     lastOffline = offline
   end
 
@@ -365,25 +468,26 @@ function Update()
 
   applyTheme(themeKey)
   setopt('MeterHeroTag', 'Text', heroTag)
-  setopt('MeterHero', 'Text', hero)
   setopt('MeterHeroSub', 'Text', sub)
+  heroText = hero
 
   local barW = math.floor(BAR_MAX * pct + 0.5)
   if barW < 0 then barW = 0 end
   if barW > BAR_MAX then barW = BAR_MAX end
   if barW ~= lastBarW then
-    SKIN:Bang('!SetVariable', 'BarW', tostring(barW))
+    setvar('BarW', tostring(barW))
     lastBarW = barW
   end
 
   -- 5) Event rows.
+  showCount = (not offline) and count or 0
   for i = 1, ROWS do
     local show = (not offline) and (i <= count)
     if show then
       local e = ev[i]
-      setopt('MeterEvent' .. i, 'Text', e.name)
       setopt('MeterDate' .. i, 'Text', e.date)
       setopt('MeterLeft' .. i, 'Text', txtThrough .. ' ' .. e.left)
+      rowText[i] = e.name
       if visible[i] ~= true then
         showRow(i)
         visible[i] = true
@@ -403,18 +507,51 @@ function Update()
 
   -- 7) Panel height: list band grows with the number of visible events.
   local listH = LIST_EMPTY_H
-  if (not offline) and count > 0 then listH = 24 + ROW_H * count end
+  if (not offline) and count > 0 then listH = 26 + ROW_H * count end
   local h = LIST_Y + listH + 10
   if listH ~= lastListH then
-    SKIN:Bang('!SetVariable', 'ListH', tostring(listH))
+    setvar('ListH', tostring(listH))
     lastListH = listH
   end
   if h ~= lastH then
-    SKIN:Bang('!SetVariable', 'PanelH', tostring(h))
+    setvar('PanelH', tostring(h))
     lastH = h
   end
+  dirty = true
+end
 
-  SKIN:Bang('!UpdateMeter', '*')
-  SKIN:Bang('!Redraw')
+function Initialize()
+  visible = {}
+  marquee = {}
+  frame = 0
+  dirty = false
+  heroText = ''
+  rowText = {}
+  showCount = 0
+  lastH = nil
+  lastListH = nil
+  lastBarW = -1
+  lastOffline = nil
+  lastTheme = nil
+  currentEventPort = 47777
+  finishedSince = nil
+  probeEnabled = {}
+  lastScanTrigger = 0
+  scanPending = false
+  local uiTheme = SKIN:GetVariable('UiTheme') or 'default'
+  activePalette = PALETTES[uiTheme] or PALETTES.default
+end
+
+function Update()
+  frame = frame + 1
+  if frame == 1 or (frame % DATA_TICKS) == 0 then
+    updateData()
+  end
+  local marqueeChanged = applyAllMarquee()
+  if dirty or marqueeChanged then
+    SKIN:Bang('!UpdateMeter', '*')
+    SKIN:Bang('!Redraw')
+    dirty = false
+  end
   return 0
 end
