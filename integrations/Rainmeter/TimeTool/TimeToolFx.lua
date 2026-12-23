@@ -1,4 +1,4 @@
--- TimeTool Clock cyberpunk FX: random noise flicker + short VHS glitch bursts (ASCII only)
+-- TimeTool Clock cyberpunk FX: random noise flicker + scattered VHS glitch bursts (ASCII only)
 local frame = 0
 local fxTick = 0
 local noiseFlip = false
@@ -6,33 +6,43 @@ local nextGlitchFrame = 0
 local glitchUntil = 0
 local glitchStep = 0
 local PANEL_H = 193
-local GLITCH_FRAMES = 2
 
 local function setopt(meter, opt, val)
   SKIN:Bang('!SetOption', meter, opt, val)
 end
 
--- Build 6 glitch bars: random blocks, a colored full-width tear and a bright white scan tear.
+-- Build a randomized glitch burst: 3..6 fill-only bars (no stroke), optional wide tear and white scan line.
 local function spawnGlitch()
   local cols = { '44,201,255', '255,46,166', '255,255,255' }
-  local bottom = math.max(30, PANEL_H - 8)
+  local top = 14
+  local bottom = PANEL_H - 14
+  local n = math.random(3, 6)
+  local wide = math.random(1, 100) <= 65
+  local white = math.random(1, 100) <= 60
   for i = 1, 6 do
     local key = (i == 1) and 'Shape' or ('Shape' .. i)
     local shape
-    if i == 6 then
-      local y = math.random(22, PANEL_H - 22)
-      shape = 'Rectangle 12,' .. y .. ',296,2,0 | Fill Color 255,255,255,' .. math.random(100, 170)
-    elseif i == 5 then
-      local y = math.random(14, PANEL_H - 16)
-      local c = (math.random(1, 2) == 1) and '44,201,255' or '255,46,166'
-      shape = 'Rectangle 6,' .. y .. ',308,2,0 | Fill Color ' .. c .. ',' .. math.random(90, 150)
-    else
-      local w = math.random(40, 296)
-      local hh = math.random(2, 5)
+    if i > n then
+      shape = 'Rectangle 0,0,0,0,0 | StrokeWidth 0'
+    elseif i == 1 and white then
+      local w = math.random(110, 296)
+      local hh = math.random(1, 3)
       local x = math.random(4, 316 - w)
-      local y = math.random(8, bottom - hh)
+      local y = math.random(top, bottom - hh)
+      shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',' .. hh .. ',0 | Fill Color 255,255,255,' .. math.random(90, 180) .. ' | StrokeWidth 0'
+    elseif i == 2 and wide then
+      local w = math.random(270, 310)
+      local x = math.random(2, 320 - w)
+      local y = math.random(top, PANEL_H - 16)
       local c = cols[math.random(1, 3)]
-      shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',' .. hh .. ',0 | Fill Color ' .. c .. ',' .. math.random(80, 160)
+      shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',2,0 | Fill Color ' .. c .. ',' .. math.random(80, 150) .. ' | StrokeWidth 0'
+    else
+      local w = math.random(24, 296)
+      local hh = math.random(1, 5)
+      local x = math.random(4, 316 - w)
+      local y = math.random(top, bottom - hh)
+      local c = cols[math.random(1, 3)]
+      shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',' .. hh .. ',0 | Fill Color ' .. c .. ',' .. math.random(70, 180) .. ' | StrokeWidth 0'
     end
     setopt('fxGlitch', key, shape)
   end
@@ -45,7 +55,7 @@ function Initialize()
   glitchUntil = 0
   glitchStep = 0
   math.randomseed(os.time())
-  nextGlitchFrame = 16 + math.random(0, 20)
+  nextGlitchFrame = 12 + math.random(0, 30)
 end
 
 function Update()
@@ -76,9 +86,9 @@ function Update()
   if glitchUntil == 0 and frame >= nextGlitchFrame then
     spawnGlitch()
     setopt('fxGlitch', 'Hidden', '0')
-    glitchUntil = frame + GLITCH_FRAMES
+    glitchUntil = frame + math.random(1, 3)      -- 160..480 ms burst
     glitchStep = frame + 1
-    nextGlitchFrame = frame + 26 + math.random(0, 30) -- next burst in ~4..9 s
+    nextGlitchFrame = frame + 18 + math.random(0, 80) -- scattered next burst in ~2.9..15.7 s
     changed = true
   end
   if changed then

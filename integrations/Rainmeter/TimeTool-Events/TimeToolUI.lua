@@ -72,7 +72,6 @@ local lastScanTrigger = 0
 local scanPending = false
 -- cyberpunk FX
 local FX_EVERY_TICKS = 4
-local GLITCH_FRAMES = 9
 local activeFx = false
 local fxTick = 0
 local fxNoiseFlip = false
@@ -380,27 +379,38 @@ local function updateCyberPaths(listH, h)
   end
 end
 
--- Build 6 glitch bars: random blocks, a colored full-width tear and a bright white scan tear.
+-- Build a randomized glitch burst: 3..6 fill-only bars (no stroke), optional wide tear and white scan line.
 local function spawnGlitch()
   local cols = { '44,201,255', '255,46,166', '255,255,255' }
-  local bottom = math.max(30, curPanelH - 8)
+  local top = 14
+  local bottom = curPanelH - 14
+  local n = math.random(3, 6)
+  local wide = math.random(1, 100) <= 65
+  local white = math.random(1, 100) <= 60
   for i = 1, 6 do
     local key = (i == 1) and 'Shape' or ('Shape' .. i)
     local shape
-    if i == 6 then
-      local y = math.random(22, math.max(23, curPanelH - 22))
-      shape = 'Rectangle 12,' .. y .. ',296,2,0 | Fill Color 255,255,255,' .. math.random(100, 170)
-    elseif i == 5 then
-      local y = math.random(14, math.max(15, curPanelH - 16))
-      local c = (math.random(1, 2) == 1) and '44,201,255' or '255,46,166'
-      shape = 'Rectangle 6,' .. y .. ',308,2,0 | Fill Color ' .. c .. ',' .. math.random(90, 150)
-    else
-      local w = math.random(40, 296)
-      local hh = math.random(2, 5)
+    if i > n then
+      shape = 'Rectangle 0,0,0,0,0 | StrokeWidth 0'
+    elseif i == 1 and white then
+      local w = math.random(110, 296)
+      local hh = math.random(1, 3)
       local x = math.random(4, 316 - w)
-      local y = math.random(8, bottom - hh)
+      local y = math.random(top, bottom - hh)
+      shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',' .. hh .. ',0 | Fill Color 255,255,255,' .. math.random(90, 180) .. ' | StrokeWidth 0'
+    elseif i == 2 and wide then
+      local w = math.random(270, 310)
+      local x = math.random(2, 320 - w)
+      local y = math.random(top, curPanelH - 16)
       local c = cols[math.random(1, 3)]
-      shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',' .. hh .. ',0 | Fill Color ' .. c .. ',' .. math.random(80, 160)
+      shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',2,0 | Fill Color ' .. c .. ',' .. math.random(80, 150) .. ' | StrokeWidth 0'
+    else
+      local w = math.random(24, 296)
+      local hh = math.random(1, 5)
+      local x = math.random(4, 316 - w)
+      local y = math.random(top, bottom - hh)
+      local c = cols[math.random(1, 3)]
+      shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',' .. hh .. ',0 | Fill Color ' .. c .. ',' .. math.random(70, 180) .. ' | StrokeWidth 0'
     end
     setopt('fxGlitch', key, shape)
   end
@@ -417,7 +427,7 @@ local function updateFx()
       changed = true
     elseif frame >= fxGlitchStep then
       spawnGlitch()
-      fxGlitchStep = frame + 2
+      fxGlitchStep = frame + math.random(1, 3)
       changed = true
     end
   end
@@ -435,9 +445,9 @@ local function updateFx()
   if fxGlitchUntil == 0 and frame >= fxNextGlitchFrame then
     spawnGlitch()
     setopt('fxGlitch', 'Hidden', '0')
-    fxGlitchUntil = frame + GLITCH_FRAMES
-    fxGlitchStep = frame + 2
-    fxNextGlitchFrame = frame + 50 + math.random(0, 60) -- next burst in ~2..4.4 s
+    fxGlitchUntil = frame + math.random(4, 12)   -- 160..480 ms burst
+    fxGlitchStep = frame + math.random(1, 2)
+    fxNextGlitchFrame = frame + 35 + math.random(0, 150) -- scattered next burst in ~1.4..7.4 s
     changed = true
   end
   return changed
@@ -650,7 +660,7 @@ function Initialize()
   math.randomseed(os.time())
   fxTick = 0
   fxNoiseFlip = false
-  fxNextGlitchFrame = 20 + math.random(0, 40)
+  fxNextGlitchFrame = 15 + math.random(0, 45)
   fxGlitchUntil = 0
   fxGlitchStep = 0
   curPanelH = 203
