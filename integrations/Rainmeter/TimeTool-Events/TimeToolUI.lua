@@ -24,14 +24,25 @@ local MARQ_SEP = '   //   '  -- ASCII separator between looped copies (Lua strin
 
 local PALETTES = {
   default = {
-    empty   = { fill = '13,19,26,236', stroke = '34,48,62,255',   bar = '70,90,105',  value = '125,145,160', tag = '122,150,172', sub = '150,175,195' },
-    offline = { fill = '13,19,26,236', stroke = '34,48,62,255',   bar = '70,90,105',  value = '125,145,160', tag = '122,150,172', sub = '150,175,195' },
-    event   = { fill = '18,35,63,236', stroke = '46,120,255,200', bar = '46,120,255', value = '235,243,250', tag = '122,150,172', sub = '150,175,195' },
-    timer   = { fill = '18,48,63,236', stroke = '44,201,255,200', bar = '44,201,255', value = '235,243,250', tag = '122,150,172', sub = '150,175,195' },
-    pause   = { fill = '52,43,22,236', stroke = '255,170,0,200',  bar = '255,170,0',  value = '235,243,250', tag = '122,150,172', sub = '150,175,195' },
-    done    = { fill = '18,48,63,236', stroke = '44,201,255,200', bar = '44,201,255', value = '235,243,250', tag = '122,150,172', sub = '150,175,195' },
+    advance = 0.70,
+    empty   = { fill = '43,46,51,245', stroke = '60,64,71,255', bar = '112,118,128', value = '160,165,174', tag = '135,141,151', sub = '135,141,151' },
+    offline = { fill = '43,46,51,245', stroke = '60,64,71,255', bar = '112,118,128', value = '160,165,174', tag = '135,141,151', sub = '135,141,151' },
+    event   = { fill = '44,52,68,245', stroke = '82,100,132,255', bar = '138,180,248', value = '230,232,236', tag = '138,180,248', sub = '160,165,174' },
+    timer   = { fill = '44,52,68,245', stroke = '82,100,132,255', bar = '138,180,248', value = '230,232,236', tag = '138,180,248', sub = '160,165,174' },
+    pause   = { fill = '59,51,38,245', stroke = '110,91,60,255', bar = '229,181,103', value = '230,232,236', tag = '229,181,103', sub = '160,165,174' },
+    done    = { fill = '41,56,45,245', stroke = '70,96,74,255', bar = '143,209,139', value = '230,232,236', tag = '143,209,139', sub = '160,165,174' },
+  },
+  light = {
+    advance = 0.70,
+    empty   = { fill = '246,247,249,245', stroke = '214,218,224,255', bar = '160,170,182', value = '90,100,115',  tag = '107,114,128', sub = '120,130,145' },
+    offline = { fill = '246,247,249,245', stroke = '214,218,224,255', bar = '160,170,182', value = '90,100,115',  tag = '107,114,128', sub = '120,130,145' },
+    event   = { fill = '238,244,255,245', stroke = '205,216,240,255', bar = '62,95,215',   value = '31,41,55',   tag = '76,110,245',  sub = '90,100,115' },
+    timer   = { fill = '238,244,255,245', stroke = '205,216,240,255', bar = '62,95,215',   value = '31,41,55',   tag = '76,110,245',  sub = '90,100,115' },
+    pause   = { fill = '255,247,232,245', stroke = '236,214,178,255', bar = '175,110,10',  value = '31,41,55',   tag = '160,100,10',  sub = '90,100,115' },
+    done    = { fill = '238,250,242,245', stroke = '196,226,206,255', bar = '32,135,75',   value = '31,41,55',   tag = '30,120,60',   sub = '90,100,115' },
   },
   cyberpunk = {
+    advance = 0.7333,
     empty   = { fill = '22,22,22,245', stroke = '42,42,42,255',    bar = '42,42,42',    value = '138,138,138', tag = '138,138,138', sub = '138,138,138' },
     offline = { fill = '22,22,22,245', stroke = '42,42,42,255',    bar = '42,42,42',    value = '138,138,138', tag = '138,138,138', sub = '138,138,138' },
     event   = { fill = '31,31,31,245', stroke = '44,201,255,230',  bar = '44,201,255',  value = '214,214,214', tag = '44,201,255',  sub = '160,160,160' },
@@ -61,11 +72,13 @@ local lastScanTrigger = 0
 local scanPending = false
 -- cyberpunk FX
 local FX_EVERY_TICKS = 4
+local GLITCH_FRAMES = 9
 local activeFx = false
 local fxTick = 0
 local fxNoiseFlip = false
 local fxNextGlitchFrame = 0
 local fxGlitchUntil = 0
+local fxGlitchStep = 0
 local curPanelH = 203
 local lastBgPath = nil
 local lastListPath = nil
@@ -287,7 +300,8 @@ end
 -- Returns x offset (<= 0), display text, and whether any option needs to be applied.
 local function marqueeState(key, text, availW, fontPt, speedPx)
   local st = marquee[key]
-  local textW = utf8len(text) * fontPt * CHAR_ADVANCE_PER_PT
+  local adv = (activePalette and activePalette.advance) or CHAR_ADVANCE_PER_PT
+  local textW = utf8len(text) * fontPt * adv
   local overflow = textW - availW
   if overflow <= 1 then
     if (not st) or st.text ~= text or st.mode ~= 'static' then
@@ -296,7 +310,7 @@ local function marqueeState(key, text, availW, fontPt, speedPx)
     end
     return 0, text, false
   end
-  local sepW = utf8len(MARQ_SEP) * fontPt * CHAR_ADVANCE_PER_PT
+  local sepW = utf8len(MARQ_SEP) * fontPt * adv
   local period = textW + sepW
   local display = text .. MARQ_SEP .. text
   if (not st) or st.text ~= text or st.mode == 'static' then
@@ -366,46 +380,64 @@ local function updateCyberPaths(listH, h)
   end
 end
 
--- Random noise flicker (not sine), plus occasional short VHS glitch bars.
+-- Build 6 glitch bars: random blocks, a colored full-width tear and a bright white scan tear.
+local function spawnGlitch()
+  local cols = { '44,201,255', '255,46,166', '255,255,255' }
+  local bottom = math.max(30, curPanelH - 8)
+  for i = 1, 6 do
+    local key = (i == 1) and 'Shape' or ('Shape' .. i)
+    local shape
+    if i == 6 then
+      local y = math.random(22, math.max(23, curPanelH - 22))
+      shape = 'Rectangle 12,' .. y .. ',296,2,0 | Fill Color 255,255,255,' .. math.random(100, 170)
+    elseif i == 5 then
+      local y = math.random(14, math.max(15, curPanelH - 16))
+      local c = (math.random(1, 2) == 1) and '44,201,255' or '255,46,166'
+      shape = 'Rectangle 6,' .. y .. ',308,2,0 | Fill Color ' .. c .. ',' .. math.random(90, 150)
+    else
+      local w = math.random(40, 296)
+      local hh = math.random(2, 5)
+      local x = math.random(4, 316 - w)
+      local y = math.random(8, bottom - hh)
+      local c = cols[math.random(1, 3)]
+      shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',' .. hh .. ',0 | Fill Color ' .. c .. ',' .. math.random(80, 160)
+    end
+    setopt('fxGlitch', key, shape)
+  end
+end
+
+-- Random noise flicker (not sine), plus short VHS glitch bursts refreshed every 2 frames.
 local function updateFx()
   if not activeFx then return false end
   local changed = false
-  if fxGlitchUntil > 0 and frame >= fxGlitchUntil then
-    setopt('fxGlitch', 'Hidden', '1')
-    fxGlitchUntil = 0
-    changed = true
+  if fxGlitchUntil > 0 then
+    if frame >= fxGlitchUntil then
+      setopt('fxGlitch', 'Hidden', '1')
+      fxGlitchUntil = 0
+      changed = true
+    elseif frame >= fxGlitchStep then
+      spawnGlitch()
+      fxGlitchStep = frame + 2
+      changed = true
+    end
   end
   fxTick = fxTick + 1
-  if fxTick < FX_EVERY_TICKS then return changed end
-  fxTick = 0
-  fxNoiseFlip = not fxNoiseFlip
-  setopt('fxNoiseA', 'Hidden', fxNoiseFlip and '1' or '0')
-  setopt('fxNoiseB', 'Hidden', fxNoiseFlip and '0' or '1')
-  setopt('fxNoiseA', 'ImageTint', '255,255,255,' .. math.random(150, 245))
-  setopt('fxNoiseB', 'ImageTint', '255,255,255,' .. math.random(150, 245))
-  setvar('PanelBg', '0,0,0,' .. (235 + math.random(0, 6)))
-  changed = true
-  if frame >= fxNextGlitchFrame and fxGlitchUntil == 0 then
-    local cols = { '44,201,255', '255,46,166', '255,255,255' }
-    for i = 1, 4 do
-      local key = (i == 1) and 'Shape' or ('Shape' .. i)
-      local shape
-      if i == 4 then
-        local y = math.random(16, math.max(17, curPanelH - 16))
-        shape = 'Rectangle 12,' .. y .. ',296,1,0 | Fill Color 255,255,255,' .. math.random(45, 95)
-      else
-        local w = math.random(24, 296)
-        local hh = math.random(1, 3)
-        local x = math.random(12, 308 - w)
-        local y = math.random(12, math.max(13, curPanelH - 12 - hh))
-        local c = cols[math.random(1, 3)]
-        shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',' .. hh .. ',0 | Fill Color ' .. c .. ',' .. math.random(26, 78)
-      end
-      setopt('fxGlitch', key, shape)
-    end
+  if fxTick >= FX_EVERY_TICKS then
+    fxTick = 0
+    fxNoiseFlip = not fxNoiseFlip
+    setopt('fxNoiseA', 'Hidden', fxNoiseFlip and '1' or '0')
+    setopt('fxNoiseB', 'Hidden', fxNoiseFlip and '0' or '1')
+    setopt('fxNoiseA', 'ImageTint', '255,255,255,' .. math.random(150, 245))
+    setopt('fxNoiseB', 'ImageTint', '255,255,255,' .. math.random(150, 245))
+    setvar('PanelBg', '0,0,0,' .. (235 + math.random(0, 6)))
+    changed = true
+  end
+  if fxGlitchUntil == 0 and frame >= fxNextGlitchFrame then
+    spawnGlitch()
     setopt('fxGlitch', 'Hidden', '0')
-    fxGlitchUntil = frame + 4
-    fxNextGlitchFrame = frame + 100 + math.random(0, 180)
+    fxGlitchUntil = frame + GLITCH_FRAMES
+    fxGlitchStep = frame + 2
+    fxNextGlitchFrame = frame + 50 + math.random(0, 60) -- next burst in ~2..4.4 s
     changed = true
   end
   return changed
@@ -618,8 +650,9 @@ function Initialize()
   math.randomseed(os.time())
   fxTick = 0
   fxNoiseFlip = false
-  fxNextGlitchFrame = 70 + math.random(0, 110)
+  fxNextGlitchFrame = 20 + math.random(0, 40)
   fxGlitchUntil = 0
+  fxGlitchStep = 0
   curPanelH = 203
   lastBgPath = nil
   lastListPath = nil
