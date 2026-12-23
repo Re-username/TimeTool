@@ -1,10 +1,26 @@
 -- TimeTool-Events UI controller (ASCII only; Russian strings come from skin variables)
+-- Layout v2.0 "cyberdeck": 320px panel, 300px inner cards, 38px event rows, no overlapping text.
 local ROWS = 16
 local PORTS = {47777, 47778, 47779, 47780, 47781, 47782, 47783, 47784, 47785, 47786}
+local LIST_Y = 128
+local LIST_EMPTY_H = 56
+local ROW0 = 148
+local ROW_H = 38
+local BAR_MAX = 284
+local THEMES = {
+  empty   = { fill = '13,19,26,236', stroke = '34,48,62,255',   bar = '70,90,105',   value = '125,145,160' },
+  offline = { fill = '13,19,26,236', stroke = '34,48,62,255',   bar = '70,90,105',   value = '125,145,160' },
+  event   = { fill = '18,35,63,236', stroke = '46,120,255,200', bar = '46,120,255',  value = '235,243,250' },
+  timer   = { fill = '18,48,63,236', stroke = '44,201,255,200', bar = '44,201,255',  value = '235,243,250' },
+  pause   = { fill = '52,43,22,236', stroke = '255,170,0,200',  bar = '255,170,0',   value = '235,243,250' },
+  done    = { fill = '18,48,63,236', stroke = '44,201,255,200', bar = '44,201,255',  value = '235,243,250' },
+}
 local visible = {}
 local lastH = nil
+local lastListH = nil
 local lastBarW = -1
 local lastOffline = nil
+local lastTheme = nil
 local currentEventPort = 47777
 local finishedSince = nil
 local probeEnabled = {}
@@ -154,20 +170,34 @@ local function hideRow(i)
   setopt('MeterEvent' .. i, 'Hidden', '1')
   setopt('MeterDate' .. i, 'Hidden', '1')
   setopt('MeterLeft' .. i, 'Hidden', '1')
+  setopt('MeterSep' .. i, 'Hidden', '1')
   -- move hidden meters inside the panel so DynamicWindowSize does not grow to them
   setopt('MeterEvent' .. i, 'Y', '8')
   setopt('MeterDate' .. i, 'Y', '8')
   setopt('MeterLeft' .. i, 'Y', '8')
+  setopt('MeterSep' .. i, 'Y', '8')
 end
 
 local function showRow(i)
-  local base = 104 + (i - 1) * 40
-  setopt('MeterEvent' .. i, 'Y', tostring(base))
+  local base = ROW0 + (i - 1) * ROW_H
+  setopt('MeterEvent' .. i, 'Y', tostring(base + 1))
   setopt('MeterDate' .. i, 'Y', tostring(base + 3))
-  setopt('MeterLeft' .. i, 'Y', tostring(base + 17))
+  setopt('MeterLeft' .. i, 'Y', tostring(base + 19))
+  setopt('MeterSep' .. i, 'Y', tostring(base + 34))
   setopt('MeterEvent' .. i, 'Hidden', '0')
   setopt('MeterDate' .. i, 'Hidden', '0')
   setopt('MeterLeft' .. i, 'Hidden', '0')
+  setopt('MeterSep' .. i, 'Hidden', '0')
+end
+
+local function applyTheme(key)
+  if lastTheme == key then return end
+  lastTheme = key
+  local t = THEMES[key] or THEMES.empty
+  SKIN:Bang('!SetVariable', 'HeroFill', t.fill)
+  SKIN:Bang('!SetVariable', 'HeroStroke', t.stroke)
+  SKIN:Bang('!SetVariable', 'BarColor', t.bar)
+  SKIN:Bang('!SetVariable', 'HeroValueColor', t.value)
 end
 
 local function toggleProbes(live)
@@ -188,12 +218,33 @@ local function toggleProbes(live)
   end
 end
 
+function Initialize()
+  visible = {}
+  lastH = nil
+  lastListH = nil
+  lastBarW = -1
+  lastOffline = nil
+  lastTheme = nil
+  currentEventPort = 47777
+  finishedSince = nil
+  probeEnabled = {}
+  lastScanTrigger = 0
+  scanPending = false
+end
+
 function Update()
   local txtDash = SKIN:GetVariable('TxtDash')
   local txtOffline = SKIN:GetVariable('TxtOffline')
+  local txtOfflineSub = SKIN:GetVariable('TxtOfflineSub')
+  local txtOfflineHint = SKIN:GetVariable('TxtOfflineHint')
   local txtThrough = SKIN:GetVariable('TxtThrough')
   local txtNoEvents = SKIN:GetVariable('TxtNoEvents')
   local txtTimeUp = SKIN:GetVariable('TxtTimeUp')
+  local txtTagNext = SKIN:GetVariable('TxtTagNext')
+  local txtTagTimer = SKIN:GetVariable('TxtTagTimer')
+  local txtTagOffline = SKIN:GetVariable('TxtTagOffline')
+  local txtRunning = SKIN:GetVariable('TxtRunning')
+  local txtPaused = SKIN:GetVariable('TxtPaused')
 
   -- 1) Hidden port scan via Rainmeter RunCommand (no console window).
   --    Every 3 seconds check which 127.0.0.1:47777..47786 ports are listening,
@@ -266,23 +317,34 @@ function Update()
   end
 
   -- 4) Hero block and progress bar.
-  local hero, sub = txtDash, ''
+  local hero, sub, heroTag = txtDash, '', txtTagNext
+  local themeKey = 'empty'
   local timerActive = false
   local pct = 0
   if offline then
     hero = txtOffline
+    sub = txtOfflineSub
+    heroTag = txtTagOffline
+    themeKey = 'offline'
   elseif runningPort then
     local raw = probeJson(runningPort)
     timerActive = true
     local rem = raw and raw:match('"Remaining":"([^"]+)"')
     local totalStr = raw and raw:match('"Total":"([^"]+)"')
+    local paused = raw ~= nil and raw:find('"IsPaused":true', 1, true) ~= nil
     hero = rem or txtDash
+    heroTag = txtTagTimer
+    sub = paused and txtPaused or txtRunning
+    themeKey = paused and 'pause' or 'timer'
     local remS = hmsToSeconds(rem)
     local totalS = hmsToSeconds(totalStr)
     if remS and totalS and totalS > 0 then pct = clamp01(remS / totalS) end
   elseif showTimeUp then
     timerActive = true
     hero = txtTimeUp
+    sub = ''
+    heroTag = txtTagTimer
+    themeKey = 'done'
     pct = 0
   end
 
@@ -293,17 +355,22 @@ function Update()
   if (not offline) and (not timerActive) then
     if count >= 1 then
       hero = ev[1].name
+      sub = ''
       if ev[1].left ~= '' then sub = txtThrough .. ' ' .. ev[1].left end
       pct = eventProgress()
+      heroTag = txtTagNext
+      themeKey = 'event'
     end
   end
 
+  applyTheme(themeKey)
+  setopt('MeterHeroTag', 'Text', heroTag)
   setopt('MeterHero', 'Text', hero)
   setopt('MeterHeroSub', 'Text', sub)
 
-  local barW = math.floor(276 * pct + 0.5)
+  local barW = math.floor(BAR_MAX * pct + 0.5)
   if barW < 0 then barW = 0 end
-  if barW > 276 then barW = 276 end
+  if barW > BAR_MAX then barW = BAR_MAX end
   if barW ~= lastBarW then
     SKIN:Bang('!SetVariable', 'BarW', tostring(barW))
     lastBarW = barW
@@ -327,15 +394,21 @@ function Update()
     end
   end
 
-  -- 6) Empty / offline message.
+  -- 6) Empty / offline message and list header count.
   local showEmpty = offline or count == 0
-  local emptyText = offline and txtOffline or txtNoEvents
+  local emptyText = offline and txtOfflineHint or txtNoEvents
   setopt('MeterEmpty', 'Text', emptyText)
   setopt('MeterEmpty', 'Hidden', showEmpty and '0' or '1')
+  setopt('MeterListCount', 'Text', offline and txtDash or tostring(count))
 
-  -- 7) Panel height.
-  local h = 150
-  if (not offline) and count > 0 then h = 105 + 40 * count end
+  -- 7) Panel height: list band grows with the number of visible events.
+  local listH = LIST_EMPTY_H
+  if (not offline) and count > 0 then listH = 24 + ROW_H * count end
+  local h = LIST_Y + listH + 10
+  if listH ~= lastListH then
+    SKIN:Bang('!SetVariable', 'ListH', tostring(listH))
+    lastListH = listH
+  end
   if h ~= lastH then
     SKIN:Bang('!SetVariable', 'PanelH', tostring(h))
     lastH = h
