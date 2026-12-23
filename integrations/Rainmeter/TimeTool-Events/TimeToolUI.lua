@@ -59,6 +59,16 @@ local finishedSince = nil
 local probeEnabled = {}
 local lastScanTrigger = 0
 local scanPending = false
+-- cyberpunk FX
+local FX_EVERY_TICKS = 4
+local activeFx = false
+local fxTick = 0
+local fxNoiseFlip = false
+local fxNextGlitchFrame = 0
+local fxGlitchUntil = 0
+local curPanelH = 203
+local lastBgPath = nil
+local lastListPath = nil
 
 local function trim(s)
   if not s then return '' end
@@ -340,6 +350,67 @@ local function applyAllMarquee()
   return changed
 end
 
+local function updateCyberPaths(listH, h)
+  if not activeFx then return end
+  local bg = '12,0 | LineTo 308,0 | LineTo 320,12 | LineTo 320,' .. (h - 12) ..
+    ' | LineTo 308,' .. h .. ' | LineTo 12,' .. h .. ' | LineTo 0,' .. (h - 12) .. ' | LineTo 0,12 | ClosePath 1'
+  if bg ~= lastBgPath then
+    setopt('MeterBackground', 'BGPath', bg)
+    lastBgPath = bg
+  end
+  local lp = '8,0 | LineTo 292,0 | LineTo 300,8 | LineTo 300,' .. (listH - 8) ..
+    ' | LineTo 292,' .. listH .. ' | LineTo 8,' .. listH .. ' | LineTo 0,' .. (listH - 8) .. ' | LineTo 0,8 | ClosePath 1'
+  if lp ~= lastListPath then
+    setopt('MeterListBg', 'ListPath', lp)
+    lastListPath = lp
+  end
+end
+
+-- Random noise flicker (not sine), plus occasional short VHS glitch bars.
+local function updateFx()
+  if not activeFx then return false end
+  local changed = false
+  if fxGlitchUntil > 0 and frame >= fxGlitchUntil then
+    setopt('fxGlitch', 'Hidden', '1')
+    fxGlitchUntil = 0
+    changed = true
+  end
+  fxTick = fxTick + 1
+  if fxTick < FX_EVERY_TICKS then return changed end
+  fxTick = 0
+  fxNoiseFlip = not fxNoiseFlip
+  setopt('fxNoiseA', 'Hidden', fxNoiseFlip and '1' or '0')
+  setopt('fxNoiseB', 'Hidden', fxNoiseFlip and '0' or '1')
+  setopt('fxNoiseA', 'ImageTint', '255,255,255,' .. math.random(150, 245))
+  setopt('fxNoiseB', 'ImageTint', '255,255,255,' .. math.random(150, 245))
+  setvar('PanelBg', '0,0,0,' .. (235 + math.random(0, 6)))
+  changed = true
+  if frame >= fxNextGlitchFrame and fxGlitchUntil == 0 then
+    local cols = { '44,201,255', '255,46,166', '255,255,255' }
+    for i = 1, 4 do
+      local key = (i == 1) and 'Shape' or ('Shape' .. i)
+      local shape
+      if i == 4 then
+        local y = math.random(16, math.max(17, curPanelH - 16))
+        shape = 'Rectangle 12,' .. y .. ',296,1,0 | Fill Color 255,255,255,' .. math.random(45, 95)
+      else
+        local w = math.random(24, 296)
+        local hh = math.random(1, 3)
+        local x = math.random(12, 308 - w)
+        local y = math.random(12, math.max(13, curPanelH - 12 - hh))
+        local c = cols[math.random(1, 3)]
+        shape = 'Rectangle ' .. x .. ',' .. y .. ',' .. w .. ',' .. hh .. ',0 | Fill Color ' .. c .. ',' .. math.random(26, 78)
+      end
+      setopt('fxGlitch', key, shape)
+    end
+    setopt('fxGlitch', 'Hidden', '0')
+    fxGlitchUntil = frame + 4
+    fxNextGlitchFrame = frame + 100 + math.random(0, 180)
+    changed = true
+  end
+  return changed
+end
+
 local function updateData()
   local txtDash = SKIN:GetVariable('TxtDash')
   local txtOffline = SKIN:GetVariable('TxtOffline')
@@ -509,12 +580,15 @@ local function updateData()
   local listH = LIST_EMPTY_H
   if (not offline) and count > 0 then listH = 26 + ROW_H * count end
   local h = LIST_Y + listH + 10
+  curPanelH = h
+  if activeFx and (listH ~= lastListH or h ~= lastH) then updateCyberPaths(listH, h) end
   if listH ~= lastListH then
     setvar('ListH', tostring(listH))
     lastListH = listH
   end
   if h ~= lastH then
     setvar('PanelH', tostring(h))
+    setvar('FxH', tostring(h - 24))
     lastH = h
   end
   dirty = true
@@ -540,6 +614,15 @@ function Initialize()
   scanPending = false
   local uiTheme = SKIN:GetVariable('UiTheme') or 'default'
   activePalette = PALETTES[uiTheme] or PALETTES.default
+  activeFx = (uiTheme == 'cyberpunk')
+  math.randomseed(os.time())
+  fxTick = 0
+  fxNoiseFlip = false
+  fxNextGlitchFrame = 70 + math.random(0, 110)
+  fxGlitchUntil = 0
+  curPanelH = 203
+  lastBgPath = nil
+  lastListPath = nil
 end
 
 function Update()
@@ -548,7 +631,8 @@ function Update()
     updateData()
   end
   local marqueeChanged = applyAllMarquee()
-  if dirty or marqueeChanged then
+  local fxChanged = updateFx()
+  if dirty or marqueeChanged or fxChanged then
     SKIN:Bang('!UpdateMeter', '*')
     SKIN:Bang('!Redraw')
     dirty = false
